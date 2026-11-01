@@ -6,6 +6,8 @@ Global tier + this file must fit 32,768 bytes. Moved **verbatim**; the rules sti
 | Read | Before you |
 |---|---|
 | `~/ari.AGENTS.threads.md` | resuming work here — this is the live to-do list, read it first |
+| `~/ari.SESSION.2026-11-01.md` | the current hand-off: the branch gates, the `017` NULL-strictness defect and its regression test, the traps this session produced, and the priority order |
+| `~/research/ari-paper/` | writing about ari for anyone outside this repo — `evidence-map.md` (claim → file:line → status), `references.md` (verified sources only), `test-inventory.md` (which tests genuinely prove a property), `experiments/RESULTS.md` |
 | `~/ari.SESSION.2026-10-25.md` | touching `packages/chain-core`, `packages/chain-sui`, `packages/chain-evm`, `rust/`, or `packages/client` — the uncommitted adapter work, its five defects, the session plan, the Argon2id worker, and the `@ari/client` packaging decision |
 | `~/ari.AGENTS.decisions.md` | changing policy evaluation, digests, ticket sealing, the signer, the ledger or the console |
 | `~/ari.AGENTS.passlogs.md` | following a reference to a specific numbered pass |
@@ -69,10 +71,14 @@ unverified** — elsewhere here the CDP screenshot tool is recorded as having di
 needing re-adding, so do not assume one is present. Where a passage says "the dashboard", read "the
 console". Prove the directory itself with `ls apps/` → `api cli signer web`.
 
-`pnpm test` is **811 tests / 47 files**, in two halves that add up to it: `pnpm test:unit` is the
-**546** that need no database (`packages`, `tests/unit`, `apps`), `pnpm test:security` is the **265** that
-need Postgres and do not skip without it. Both re-measured on 2026-10-27 — the 415/680 figures this file
-carried were from before `packages/chain-*` was added, and a count nobody re-runs becomes a claim.
+`pnpm test` is **829 runtime cases / 48 files** on `main` (`a81111f`), in two halves that add up to it:
+`pnpm test:unit` is the **564** (32 files) that need no database (`packages`, `tests/unit`, `apps`),
+`pnpm test:security` is the **265** (16 files) that need Postgres and do not skip without it. On
+`feat/chain-binding` (2026-11-01, with `017` bound tickets): **567 unit / 271 security**, all green.
+All six figures re-run 2026-11-01; the **811 / 47 / 546** this file carried reproduced under neither
+method, which is how a count becomes a claim nobody can check. Quote a *runtime* count with the commit
+and the command — a literal `it(` count differs (`schema.test.ts:261` expands one case into three), and
+`AGENTS.md` is not a measurement log.
 `tests/security/simulation.test.ts` needs Postgres **and**
 `anvil`; it starts its own on 127.0.0.1:8561 and refuses to run if that port is already taken. They did not always add up: `test:security` was
 `vitest run --dir tests/security`, which on vitest 5 matches **no files** at all. Positional filters are
