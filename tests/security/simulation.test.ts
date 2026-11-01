@@ -283,7 +283,20 @@ function candidateFor(world: World, amount: bigint, overrides: Record<string, un
 
 function depsWith(simulation: PipelineDeps['simulation']): PipelineDeps {
   return {
-    chain: testChainBinding,
+    // The deployment this suite talks to is anvil, so it says so: `testChainBinding` declares
+    // mainnet (`allowedChainIds: ['1']`), and `chainArtifactFor` refuses a candidate whose replay
+    // protection names 31337 against a mainnet deployment — `NETWORK_UNSUPPORTED`. That refusal is
+    // the two-directional chain guard doing its job and it was the real cause here, not the token
+    // metadata. The registry is widened with the contract anvil hands back at deploy time
+    // (`:169`), lower-cased because the registry is keyed lower-case and anvil returns a checksummed
+    // address. Built per call rather than imported, because a fixture declaring a token the chain
+    // does not have would make this suite answer about metadata instead of about the chain.
+    chain: {
+      ...testChainBinding,
+      networkName: 'localnet',
+      allowedChainIds: [CHAIN_ID],
+      tokens: { ...testChainBinding.tokens, [token.toLowerCase()]: { decimals: 6n, symbol: 'mUSD' } },
+    },
     pool: app,
     ticketKey: new TicketKey('k'.repeat(48)),
     approvalKey: new ApprovalKey('a'.repeat(48)),

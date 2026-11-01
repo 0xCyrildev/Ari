@@ -155,6 +155,12 @@ describe('ari, end to end', () => {
       '--mode', 'delegated',
       '--triple', 'SECP256K1/ECDSASecp256k1/KECCAK256',
       '--provider', 'mock',
+      // The operator's own path exposes `--address` for exactly this, and `017` requires it before a
+      // ticket can name bytes: omitting it makes the CLI's happy path answer
+      // `WALLET_ADDRESS_UNKNOWN` on every later request. The two suites that failed here failed on
+      // the fixture, not on the guard — an omitted address is a real wallet state, and it must keep
+      // refusing (see `chain-artifact.ts:71-77`).
+      '--address', '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
     );
     expect(wallet.exit, wallet.err.join(' ')).toBe(0);
     state.walletId = String(wallet.body.walletId);

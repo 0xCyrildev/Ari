@@ -268,6 +268,15 @@ beforeAll(async () => {
   // The HTTP surface, so the route's own gate is asserted rather than assumed.
   api = await startApi(
     readConfig({
+      // `017` made these mandatory and deliberately gave them no defaults, so a suite that boots
+      // the API states its chain binding the way a deployment does. Without them `readConfig`
+      // refuses to start, which is the correct behaviour being asserted elsewhere and merely an
+      // unfinished fixture here.
+      EVM_ALLOWED_CHAIN_IDS: '1',
+      EVM_MAX_GAS_LIMIT: '500000',
+      EVM_MAX_FEE_COST_WEI: '100000000000000000',
+      ARI_NETWORK_NAME: 'mainnet',
+      EVM_ASSET_REGISTRY: new URL('./fixtures/evm-assets.json', import.meta.url).pathname,
       DATABASE_URL,
       CREDENTIAL_PEPPER: PEPPER,
       TICKET_KEY: 'r'.repeat(48),

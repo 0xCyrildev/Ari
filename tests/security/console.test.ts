@@ -137,6 +137,12 @@ async function tenant(): Promise<Tenant> {
       signatureTriple: 'SECP256K1/ECDSASecp256k1/KECCAK256',
       provider: 'mock',
       actor: owner,
+      // Every other suite's world does this (`api.test.ts:184`, `pipeline.test.ts:177`): an
+      // unsigned EVM payload asserts no sender, so a ticket cannot name the bytes it authorises
+      // until the wallet row carries an address. Without it `authorize` answers
+      // `WALLET_ADDRESS_UNKNOWN` and this file's screens have no rows to read — the refusal is
+      // correct, and the fixture was the incomplete part.
+      address: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
     });
     const cap = usd(5_000n);
     const document: PolicyDocument = {
@@ -574,20 +580,42 @@ describe('GET /v1/wallets and GET /v1/policies', () => {
     const keeper = await human(t, ['wallet:manage']);
     const reader = await human(t, ['transaction:read']);
 
+    // A second wallet, registered the way a dWallet is registered before its address is derived:
+    // no address at all. The route must report that absence rather than imply a signer, and this
+    // is the assertion `723354d` was protecting — the world grew an address because the rest of
+    // the file needs transactions, which would silently have deleted the only coverage of the
+    // null case. So both rows are asserted now: an addressed delegated wallet, and an unaddressed
+    // user-gated one. Two facts instead of one, and neither incidental.
+    const pending = await asTenant(app, t.orgId, (tx) =>
+      createWallet(tx, {
+        displayName: 'awaiting address',
+        mode: 'user_gated',
+        signatureTriple: 'SECP256K1/ECDSASecp256k1/KECCAK256',
+        provider: 'ika',
+        actor: t.owner,
+      }),
+    );
+
     const body = json<{ wallets: { id: string; mode: string; provider: string; address: string | null; displayName: string; grants: { agentId: string; policyVersionId: string; revokedAt: string | null }[] }[] }>(
       await get('/v1/wallets', keeper.bearer),
     );
-    expect(body.wallets).toHaveLength(1);
-    expect(body.wallets[0]).toMatchObject({
+    expect(body.wallets).toHaveLength(2);
+    // Located rather than indexed: the route's ordering is not what this test is about, and an
+    // assertion that fails because a row moved is a assertion that hides the one that matters.
+    const ops = body.wallets.find((w) => w.id === t.walletId);
+    const gated = body.wallets.find((w) => w.id === pending);
+    expect(ops).toMatchObject({
       id: t.walletId,
       displayName: 'ops',
       mode: 'delegated',
       provider: 'mock',
-      address: null,
+      address: '0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266',
     });
-    expect(body.wallets[0]?.grants).toEqual([
+    expect(gated).toMatchObject({ id: pending, displayName: 'awaiting address', mode: 'user_gated', address: null });
+    expect(ops?.grants).toEqual([
       { agentId: t.agentId, policyVersionId: t.policyVersionId, grantedAt: expect.any(String), revokedAt: null },
     ]);
+    expect(gated?.grants).toEqual([]);
     // `wallet:manage` is the gate: a credential that can list requests cannot list the things
     // money leaves through, because those are two different questions an operator may have
     // answered by two different people.
