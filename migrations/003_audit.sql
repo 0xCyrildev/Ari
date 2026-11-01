@@ -56,6 +56,17 @@ CREATE INDEX IF NOT EXISTS audit_events_request_idx ON ari.audit_events (org_id,
 CREATE OR REPLACE FUNCTION ari.reject_audit_mutation() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF COALESCE(current_setting('ari.audit_maintenance', true), '') = 'amend' THEN
+    -- In a BEFORE DELETE row trigger `NEW` is null, so the previous version of this line —
+    -- `RETURN NEW` for every operation — returned NULL for deletes, and Postgres reads a NULL from
+    -- a BEFORE trigger as "skip this row". The result was that `SET LOCAL ... = 'amend'` permitted
+    -- UPDATE (measured: `UPDATE 1`) and silently turned DELETE into `DELETE 0` against rows that
+    -- demonstrably exist. An operator following the documented procedure would conclude the row was
+    -- not there. Refusing is the honest answer, and it is also the narrower one: amending a trail is
+    -- an edit, and removing history is not an amendment. `018` refuses the bulk form of the same act.
+    IF TG_OP = 'DELETE' THEN
+      RAISE EXCEPTION 'audit_events is append-only: % is not permitted, even under amendment', TG_OP
+        USING ERRCODE = 'insufficient_privilege';
+    END IF;
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'audit_events is append-only: % is not permitted', TG_OP

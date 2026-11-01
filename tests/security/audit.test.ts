@@ -67,6 +67,167 @@ async function append(orgId: string, eventType: AuditEventTypeValue) {
   );
 }
 
+describe('what the verifier answers when rows are genuinely gone', () => {
+  /**
+   * Removal, the way an operator with DDL would actually do it, and undone.
+   *
+   * The `003` hatch cannot remove a row — see the refusal test below — so the verifier is put in
+   * front of a genuinely shorter chain by disabling the one trigger that stood in the way, inside a
+   * transaction that always rolls back. `ALTER TABLE … DISABLE TRIGGER <name>` is transactional in
+   * Postgres, so the guard is back the moment this returns, and the last assertion proves the rows
+   * came back with it. A test about deletion that leaves deletions behind is worse than no test.
+   */
+  async function withinRemoval<T>(orgId: string, body: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`ALTER TABLE ari.audit_events DISABLE TRIGGER audit_events_append_only`);
+      const result = await body(client);
+      await client.query('ROLLBACK');
+      const survived = await client.query<{ n: string }>(
+        `SELECT count(*) AS n FROM ari.audit_events WHERE org_id = $1`,
+        [orgId],
+      );
+      expect(survived.rows[0]?.n).toBe('5');
+      return result;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function chain(orgId: string, count: number): Promise<void> {
+    for (let i = 0; i < count; i += 1) await append(orgId, 'agent.created');
+  }
+
+  it('refuses DELETE under the amendment hatch, rather than reporting a silent zero-row no-op', async () => {
+    // The finding this test exists to keep fixed: in a BEFORE DELETE row trigger `NEW` is null, and
+    // returning null from a BEFORE trigger means "skip this row". `003`'s hatch returned `NEW` for
+    // every operation, so under `SET LOCAL ari.audit_maintenance = 'amend'` UPDATE worked (measured:
+    // `UPDATE 1`) while DELETE reported `DELETE 0` against a row that was plainly there — an
+    // operator reading that would conclude the row did not exist. The hatch now refuses deletion
+    // loudly: amending a trail is an edit, and removing history is not an amendment.
+    const orgId = newId('org');
+    await chain(orgId, 5);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ari.audit_maintenance = 'amend'`);
+      await expect(
+        client.query(`DELETE FROM ari.audit_events WHERE org_id = $1 AND seq = (SELECT min(seq) FROM ari.audit_events WHERE org_id = $1)`, [orgId]),
+      ).rejects.toThrow(/not permitted, even under amendment/);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+    // And UPDATE still works under the same flag, so this is a refusal of one operation, not a
+    // hatch that stopped functioning.
+    const update = await pool.connect();
+    try {
+      await update.query('BEGIN');
+      await update.query(`SET LOCAL ari.audit_maintenance = 'amend'`);
+      const amended = await update.query(
+        `UPDATE ari.audit_events SET severity = severity WHERE org_id = $1`,
+        [orgId],
+      );
+      expect(amended.rowCount).toBe(5);
+      await update.query('ROLLBACK');
+    } finally {
+      update.release();
+    }
+  });
+
+  it('detects a deleted middle run as one LINK break, at the row after the gap', async () => {
+    const orgId = newId('org');
+    await chain(orgId, 5);
+    expect((await verifyChain(pool, orgId)).ok).toBe(true);
+
+    const report = await withinRemoval(orgId, async (client) => {
+      const before = await client.query<{ n: string; seqs: string }>(
+        `SELECT count(*)::text AS n, string_agg(seq::text, ',' ORDER BY seq) AS seqs
+           FROM ari.audit_events WHERE org_id = $1`,
+        [orgId],
+      );
+      const removed = await client.query(
+        `DELETE FROM ari.audit_events WHERE org_id = $1 AND seq IN (
+           SELECT seq FROM ari.audit_events WHERE org_id = $1 ORDER BY seq OFFSET 1 LIMIT 2
+         )`,
+        [orgId],
+      );
+      expect(removed.rowCount, `rows before: ${before.rows[0]?.n} seqs: ${before.rows[0]?.seqs}`).toBe(2);
+      return verifyChain(client, orgId);
+    });
+
+    // Exactly one break, and it is the *link* rather than a hash: the surviving rows are
+    // unmodified, so their own content still hashes correctly. What fails is the claim about what
+    // came before. A verifier that only recomputed per-row hashes would call this trail clean.
+    expect(report.ok).toBe(false);
+    expect(report.breaks).toHaveLength(1);
+    expect(report.breaks[0]?.kind).toBe('LINK');
+    expect(report.events).toBe(3);
+  });
+
+  it('cannot detect a deleted tail, which is the ceiling stated rather than oversold', async () => {
+    const orgId = newId('org');
+    await chain(orgId, 5);
+    const before = await verifyChain(pool, orgId);
+
+    const report = await withinRemoval(orgId, async (client) => {
+      await client.query(
+        `DELETE FROM ari.audit_events WHERE org_id = $1 AND seq IN (
+           SELECT seq FROM ari.audit_events WHERE org_id = $1 ORDER BY seq DESC LIMIT 2
+         )`,
+        [orgId],
+      );
+      return verifyChain(client, orgId);
+    });
+
+    // `ok: true` here is not a defect, it is a property of a hash chain with no external witness:
+    // the three surviving rows are internally consistent, so the verifier answers the question it
+    // was built. Making truncation visible needs a head held somewhere else, which is why the
+    // report carries `head` at all — Certificate Transparency closes this with a signed tree head,
+    // consistency proofs and monitors, and ari has none of the three. This assertion exists so the
+    // day someone claims tamper-evidence without that qualifier, a test fails.
+    expect(report.ok).toBe(true);
+    expect(report.events).toBe(3);
+    expect(report.head).not.toBe(before.head);
+  });
+
+  it('refuses TRUNCATE without a stated amendment, and honours one with it', async () => {
+    const orgId = newId('org');
+    await chain(orgId, 5);
+    // Scoped to the tenant this test owns. The first version counted `audit_events` globally and
+    // failed one combined run in — not because a TRUNCATE landed, but because fifteen parallel
+    // workers append while this file runs, so a global count is a count of everybody's history.
+    // `count … WHERE org_id = …`, or count nothing.
+    const before = await pool.query<{ n: string }>(
+      `SELECT count(*) AS n FROM ari.audit_events WHERE org_id = $1`,
+      [orgId],
+    );
+    expect(before.rows[0]?.n).toBe('5');
+
+    // `003`'s guard is `BEFORE UPDATE OR DELETE … FOR EACH ROW`; Postgres also supports TRUNCATE
+    // triggers, and there was none — so the one statement that empties every tenant's history was
+    // outside what "append-only" meant. `018` adds it, on the same flag.
+    await expect(pool.query(`TRUNCATE TABLE ari.audit_events`)).rejects.toThrow(/append-only/);
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ari.audit_maintenance = 'amend'`);
+      await client.query(`TRUNCATE TABLE ari.audit_events`);
+      await client.query('ROLLBACK');
+    } finally {
+      client.release();
+    }
+
+    const after = await pool.query<{ n: string }>(
+      `SELECT count(*) AS n FROM ari.audit_events WHERE org_id = $1`,
+      [orgId],
+    );
+    expect(after.rows[0]?.n).toBe('5');
+  });
+});
+
 describe('the chain', () => {
   it('starts from genesis and links every event after it', async () => {
     const orgId = newId('org');
