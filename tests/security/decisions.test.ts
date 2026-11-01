@@ -102,7 +102,118 @@ describe('a ticket needs an ALLOW underneath it', () => {
   });
 });
 
-/** Inside every ticket minted below (`expiresAtMs` ends ...060_000). */
+/**
+ * What the database refuses, not what the writer declines to send.
+ *
+ * `mintTicket` takes a required `ChainArtifact`, so the TypeScript cannot produce a ticket
+ * that names a chain and binds no bytes. That is the good-code case, and this file's own
+ * header says the guard exists for the code that bypasses it — a bug, or a compromised
+ * decision plane talking to the database directly (T18). So each case below writes the row
+ * itself.
+ *
+ * These are regression tests for a hole that was measured, not theorised: every
+ * sub-condition of `017`'s `signing_tickets_chain_known` was a pattern match or an
+ * inequality, and `NULL ~ 'x'` is UNKNOWN rather than FALSE, which a CHECK accepts. A row
+ * with `chain = 'evm'` and `signing_digest`, `bytes_sha256`, `byte_length` all NULL
+ * inserted cleanly against the live schema, and `ADD CONSTRAINT` validated it as satisfying
+ * the rule that exists to make Invariant 3 a database fact. The `IS NOT NULL` guards are in
+ * the migration now; remove one and this block fails.
+ */
+describe('a ticket that names a chain must name the bytes', () => {
+  const EVM_SIGNING = 'evm/keccak256-signing-v1:' + 'a1'.repeat(32);
+  const SHA = 'b2'.repeat(32);
+
+  interface Shape {
+    readonly name: string;
+    readonly signing: string | null;
+    readonly tx: string | null;
+    readonly sha: string | null;
+    readonly length: string | null;
+  }
+
+  const refused: readonly Shape[] = [
+    { name: 'a chain and no signing digest', signing: null, tx: null, sha: SHA, length: '114' },
+    { name: 'a chain and no bytes hash', signing: EVM_SIGNING, tx: null, sha: null, length: '114' },
+    { name: 'a chain and no byte length', signing: EVM_SIGNING, tx: null, sha: SHA, length: null },
+    { name: 'a zero-byte artifact', signing: EVM_SIGNING, tx: null, sha: SHA, length: '0' },
+    // The digest must be about the chain the row claims, or the signer is asked to check
+    // bytes its adapter cannot read. This one was never broken; it is here because it is the
+    // same predicate and would be the first casualty of a careless rewrite of it.
+    {
+      name: 'a Sui digest under chain = evm',
+      signing: 'sui/bcs-transaction-data-v1:' + 'd1'.repeat(32),
+      tx: null,
+      sha: SHA,
+      length: '114',
+    },
+  ];
+
+  /**
+   * Attempt one raw insert, and leave no trace whichever way the assertion goes.
+   *
+   * The savepoint is the whole point. Written the obvious way — insert inside a
+   * transaction and expect that transaction to reject — the run against an unguarded
+   * schema inserted six tickets, *committed*, because nothing had errored by the time
+   * `withTransaction` returned, and only then failed the assertion. Those six rows made
+   * the next run's `ADD CONSTRAINT` refuse to validate, so the run that discovered the
+   * hole poisoned the database for every run after it. A schema test that corrupts the
+   * schema it is testing is not a test; the same reasoning is why `008` withholds DELETE
+   * from the application role, and a refusal test gets to rely on neither.
+   */
+  async function attemptInsert(shape: Shape): Promise<{ refused: boolean; message: string }> {
+    return withTransaction(pool, async (tx) => {
+      const allowed = await recordDecision(tx, decision('ALLOW'));
+      await tx.client.query('SAVEPOINT probe');
+      try {
+        await tx.client.query(
+          `INSERT INTO ari.signing_tickets
+               (id, org_id, decision_id, digest, wallet_id, expires_at_ms,
+                chain, signing_digest, tx_digest, bytes_sha256, byte_length)
+           SELECT $1, d.org_id, d.id, $3, $4, $5, 'evm', $6, $7, $8, $9
+             FROM ari.authorization_decisions d WHERE d.id = $2`,
+          [
+            newId('tkt'),
+            allowed.id,
+            DIGEST,
+            walletId,
+            '1761400060000',
+            shape.signing,
+            shape.tx,
+            shape.sha,
+            shape.length,
+          ],
+        );
+      } catch (error) {
+        await tx.client.query('ROLLBACK TO probe');
+        return { refused: true, message: (error as Error).message };
+      }
+      await tx.client.query('ROLLBACK TO probe');
+      return { refused: false, message: 'the insert landed and was rolled back' };
+    });
+  }
+
+  for (const shape of refused) {
+    it(`refuses ${shape.name}`, async () => {
+      const { refused: wasRefused, message } = await attemptInsert(shape);
+      expect(wasRefused, `a ticket naming ${shape.name} was accepted: ${message}`).toBe(true);
+      expect(message).toMatch(/signing_tickets_chain_known/);
+    });
+  }
+
+  it('accepts the shape production mints, so the guard is not an outage', async () => {
+    // `tx_digest` stays NULL here and the row is still legal: on EVM the transaction hash
+    // covers a signature that does not exist yet. A guard that refused it would be refusing
+    // every honest ticket, and a suite that only asserts refusals cannot tell those apart.
+    const { refused, message } = await attemptInsert({
+      name: 'a well-formed binding',
+      signing: EVM_SIGNING,
+      tx: null,
+      sha: SHA,
+      length: '114',
+    });
+    expect(refused, message).toBe(false);
+  });
+});
 const INSIDE_WINDOW = 1_761_400_030_000n;
 /** One millisecond past the last of them. */
 const AFTER_WINDOW = 1_761_400_060_001n;

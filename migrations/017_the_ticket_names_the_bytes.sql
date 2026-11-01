@@ -41,6 +41,17 @@ ALTER TABLE ari.signing_tickets ADD CONSTRAINT signing_tickets_chain_known
     chain IS NULL
     OR (
       chain IN ('evm', 'sui', 'solana')
+      -- NULL-strict, deliberately. A CHECK rejects FALSE and *accepts* UNKNOWN, and a
+      -- pattern match yields UNKNOWN whenever its operand is NULL. Without these three
+      -- `IS NOT NULL` guards a row could name `chain = 'evm'` while binding no digest,
+      -- no bytes and no length — the exact state this constraint exists to forbid, and
+      -- it was measured: four inserts of `chain='evm'` with the byte columns NULL were
+      -- accepted against the live schema before the guards were added. The application
+      -- path populates every column (`packages/ledger`'s `mintTicket` takes a required
+      -- `ChainArtifact`), so this is the absence of a database fact rather than a live
+      -- bypass — which is the difference between defence-in-depth and a hole, and the
+      -- reason the guard belongs in the schema rather than only in the type.
+      AND signing_digest IS NOT NULL
       -- The grammar is chain-core's `ChainTransactionDigest`: chain/algorithm:64-lowercase-hex. Case
       -- matters — base58 renderings lowercased into collisions, which is why the type is hex-only.
       AND signing_digest ~ '^(evm|sui|solana)/[a-z0-9-]+-v1:[0-9a-f]{64}$'
@@ -48,7 +59,9 @@ ALTER TABLE ari.signing_tickets ADD CONSTRAINT signing_tickets_chain_known
       -- The tag must be about the chain the row claims. Without this, a row could seal a Sui digest
       -- under chain = 'evm' and the signer's adapter would be asked to check bytes it cannot read.
       AND split_part(signing_digest, '/', 1) = chain
+      AND bytes_sha256 IS NOT NULL
       AND bytes_sha256 ~ '^[0-9a-f]{64}$'
+      AND byte_length IS NOT NULL
       AND byte_length > 0
     )
   );
