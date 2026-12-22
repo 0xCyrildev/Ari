@@ -91,6 +91,14 @@ export const ReasonCode = z.enum([
   'TICKET_EXPIRED',
   'TICKET_ALREADY_USED',
   'TICKET_DIGEST_MISMATCH',
+  // The signing plane's own verification of the serialized transaction (`@ari/chain-evm`'s
+  // `verifyEvmArtifact`). These are separate from TICKET_DIGEST_MISMATCH because they answer a
+  // different question: that code means "the canonical string you handed me is not what I sealed",
+  // while these mean "the bytes you want signed are not the transaction I authorised" — and an
+  // operator reading a refusal has to know which half of the boundary said no.
+  'CHAIN_BINDING_MISSING',
+  'CHAIN_IDENTITY_MISMATCH',
+  'CHAIN_BYTES_DIGEST_MISMATCH',
   'SIGNER_KEY_MISMATCH',
   'SIGNING_PROVIDER_ERROR',
   // fail-closed

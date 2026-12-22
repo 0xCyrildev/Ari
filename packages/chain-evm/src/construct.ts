@@ -36,10 +36,11 @@ import {
   chainDigestOf,
   notSupported,
   type ChainTransactionDigest,
-  type DecodeResult,
   type NetworkId,
   type StateEvidence,
+  type Unsupported,
   type UnsupportedReason,
+  type ValidatedTransaction,
 } from '@ari/chain-core';
 import { keccak256, signingPayload, decodeSigningPayload, type EnvelopeCore } from './envelope.js';
 import {
@@ -49,6 +50,18 @@ import {
 } from './validate.js';
 
 export const EVM_CONSTRUCTED_FORM = 'eip1559' as const;
+
+/**
+ * A validated transaction **and the bytes it is the answer about**.
+ *
+ * `ValidatedTransaction` names the payload by digest — `signingDigest`, `bytesSha256`,
+ * `byteLength` — which is the right shape for a row that must not carry a capability. But the
+ * decision plane also has to *hand the bytes themselves* to the signing plane, and construction is
+ * the only code that holds them: the decode path is handed bytes it did not make, and a digest of a
+ * payload nobody can produce is a binding to nothing. So the construction path returns them
+ * alongside the verdict, and the boundary carries them from there to the signer.
+ */
+export type ConstructedTransaction = ValidatedTransaction & { readonly bytes: Uint8Array };
 
 const ADDRESS = /^0x[0-9a-f]{40}$/;
 
@@ -286,14 +299,14 @@ export function constructEvmTransaction(
   network: NetworkId,
   evidence: StateEvidence,
   policy: EvmValidationPolicy,
-): DecodeResult {
+): ConstructedTransaction | Unsupported {
   const request = signingRequestFor(candidate);
   if (!request.ok) return notSupported(request.reason, request.detail, false);
 
   const built = constructEip1559Payload(request.request);
   if (!built.ok) return notSupported(built.reason, built.detail, false);
 
-  return validateEvmTransaction(
+  const validated = validateEvmTransaction(
     {
       form: EVM_CONSTRUCTED_FORM,
       chainId: built.request.chainId,
@@ -314,4 +327,10 @@ export function constructEvmTransaction(
     evidence,
     policy,
   );
+  if (!validated.supported) return validated;
+  // The bytes travel with the verdict rather than being rebuilt by whoever needs them: a second
+  // construction at delivery time would be a second encoder, and the two could disagree after a
+  // deploy while both still hashing to something plausible. These are the bytes `signingDigest`
+  // and `bytesSha256` were computed over, which is the only reason it is honest to carry them.
+  return { ...validated, bytes: built.bytes };
 }

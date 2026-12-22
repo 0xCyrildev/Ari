@@ -13,18 +13,19 @@ const key = 'delivery-secret-for-tests-0123456789abcdef';
 interface Sent {
   url: string;
   headers: Record<string, string>;
+  body: string;
 }
 
 function responder(status: number, body: Record<string, unknown>) {
   const sent: Sent[] = [];
   const fetchImpl = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
-    sent.push({ url: String(input), headers: (init?.headers ?? {}) as Sent['headers'] });
+    sent.push({ url: String(input), headers: (init?.headers ?? {}) as Sent['headers'], body: String(init?.body ?? '') });
     return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   }) as unknown as typeof fetch;
   return { sent, fetchImpl };
 }
 
-const request = { ticket: 'a'.repeat(60), canonical: 'o{}' };
+const request = { ticket: 'a'.repeat(60), canonical: 'o{}', serializedBytes: 'Ag==', requestId: 'txr_1' };
 
 describe('what the client puts on the wire', () => {
   it('sends no authorization header at all when the deployment named no secret', async () => {
@@ -41,6 +42,19 @@ describe('what the client puts on the wire', () => {
     const result = await createSignerClient({ url: 'http://127.0.0.1:4100/v1/sign', deliveryKey: key, fetchImpl }).deliver(request);
     expect(sent[0]?.headers.authorization).toBe(`Bearer ${key}`);
     expect(result).toEqual({ accepted: true, state: 'COMPLETE' });
+  });
+
+  it('puts exactly the three things the signer verifies in the body, and nothing else', async () => {
+    const { sent, fetchImpl } = responder(202, { state: 'COMPLETE' });
+    await createSignerClient({ url: 'http://127.0.0.1:4100/v1/sign', deliveryKey: key, fetchImpl }).deliver(request);
+    // The payload travels with the ticket: the signer re-hashes it and compares the answer
+    // to the seal, so a client that dropped this field would leave the signer with nothing
+    // to check against. The request id does not travel in the body — it is a header, and a
+    // body field nobody verifies is one more thing to reason about when asking what a
+    // signature covered.
+    const body = JSON.parse(sent[0]?.body ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(body).sort()).toEqual(['canonical', 'serializedBytes', 'ticket']);
+    expect(body.serializedBytes).toBe('Ag==');
   });
 });
 

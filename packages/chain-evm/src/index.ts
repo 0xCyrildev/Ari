@@ -91,25 +91,38 @@ export function createEvmAdapter(policy: EvmValidationPolicy): EvmAdapter {
     },
 
     signingDigestOf(serializedBytes: Uint8Array): ChainTransactionDigest | null {
-      try {
-        if (serializedBytes.byteLength > MAX_EVM_TX_BYTES) return null;
-        const decoded = decodeEnvelope(serializedBytes);
-        // The signing digest is recomputed from the decoded fields, never read off the envelope: a
-        // caller that handed different bytes whose encoding happened to agree would otherwise get a
-        // digest it could not have produced from the operation being signed.
-        if (decoded.ok) return signingDigestOfPayload(signingPayload(decoded.envelope));
-        // Otherwise it may be the payload a signature *will* cover — the bytes this package
-        // constructs and the signer is handed. Same discipline: read the fields back, re-encode
-        // canonically, hash that. Non-minimal lengths never reach the re-encode; the reader refuses
-        // them (`long-form list length is zero-padded`), which `test/construct.test.ts` pins, so
-        // `null` — a refusal — is the answer for a byte string that is not the canonical payload.
-        const unsigned = decodeSigningPayload(serializedBytes);
-        return unsigned.ok ? signingDigestOfPayload(signingPayload(unsigned.core)) : null;
-      } catch {
-        return null;
-      }
+      return evmSigningDigestOf(serializedBytes);
     },
   };
+}
+
+/**
+ * The signing digest, recomputed from the bytes — with no policy and no adapter object, because the
+ * signing plane needs exactly this and nothing else from this package.
+ *
+ * Extracted rather than duplicated: `createEvmAdapter` used to hold this logic in its closure, which
+ * meant a verifier had to invent a validation policy to ask a question the policy does not influence.
+ * One implementation, so the digest the decision plane mints with and the digest the signer recomputes
+ * cannot drift apart.
+ */
+export function evmSigningDigestOf(serializedBytes: Uint8Array): ChainTransactionDigest | null {
+  try {
+    if (serializedBytes.byteLength > MAX_EVM_TX_BYTES) return null;
+    const decoded = decodeEnvelope(serializedBytes);
+    // The signing digest is recomputed from the decoded fields, never read off the envelope: a
+    // caller that handed different bytes whose encoding happened to agree would otherwise get a
+    // digest it could not have produced from the operation being signed.
+    if (decoded.ok) return signingDigestOfPayload(signingPayload(decoded.envelope));
+    // Otherwise it may be the payload a signature *will* cover — the bytes this package
+    // constructs and the signer is handed. Same discipline: read the fields back, re-encode
+    // canonically, hash that. Non-minimal lengths never reach the re-encode; the reader refuses
+    // them (`long-form list length is zero-padded`), which `test/construct.test.ts` pins, so
+    // `null` — a refusal — is the answer for a byte string that is not the canonical payload.
+    const unsigned = decodeSigningPayload(serializedBytes);
+    return unsigned.ok ? signingDigestOfPayload(signingPayload(unsigned.core)) : null;
+  } catch {
+    return null;
+  }
 }
 
 function signingDigestOfPayload(payload: Uint8Array): ChainTransactionDigest {
@@ -137,6 +150,7 @@ export {
   signingRequestFor,
   type CallFieldsResult,
   type ConstructResult,
+  type ConstructedTransaction,
   type EvmCallFields,
   type EvmSigningRequest,
 } from './construct.js';
@@ -175,3 +189,14 @@ export type {
   Unsupported,
   ValidatedTransaction,
 } from '@ari/chain-core';
+
+// The signing plane's artifact verification lives in its own module so the question it answers
+// ("are these the bytes the ticket authorised?") has one file to read. Re-exported here because
+// `apps/signer` consumes the package through its barrel.
+export {
+  readEvmArtifactFields,
+  verifyEvmArtifact,
+  type ArtifactRefusal,
+  type ArtifactVerdict,
+  type TicketArtifactBinding,
+} from './verify.js';

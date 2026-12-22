@@ -17,11 +17,19 @@ export interface DeliveryRequest {
   readonly ticket: string;
   readonly canonical: string;
   /**
+   * The serialized transaction, base64, that the ticket's chain artifact names. The signer does
+   * not take the ticket's word for what it is about: it hashes, measures, decodes and re-digests
+   * this payload and compares the answer to the seal. Without it there is nothing to compare
+   * against, so the request is refused rather than signed on the strength of the description.
+   */
+  readonly serializedBytes: string;
+  /**
    * This process's request id, forwarded as a header so the two services write about the
    * same attempt using the same word. It is not part of the signing contract and never
-   * enters the body: the signer's verifier works on the sealed ticket and the canonical
-   * bytes, and anything else that travelled with them would be one more field someone has
-   * to reason about when they ask what a signature covered.
+   * enters the body: the signer's verifier works on the sealed ticket, the canonical
+   * description and the payload it re-derives its own digests from, and anything else that
+   * travelled with them would be one more field someone has to reason about when they ask
+   * what a signature covered.
    */
   readonly requestId?: string;
 }
@@ -63,9 +71,9 @@ export function createSignerClient(options: SignerClientOptions): SignerClient {
           method: 'POST',
           headers,
           // Named, not `JSON.stringify(request)`: the request now carries a field that
-          // belongs to the transport and not to the contract, and the body the signer
-          // parses must stay exactly the two things it verifies.
-          body: JSON.stringify({ ticket: request.ticket, canonical: request.canonical }),
+          // belongs to the transport and not to the contract (`requestId`), and the body the
+          // signer parses must stay exactly the three things it verifies.
+          body: JSON.stringify({ ticket: request.ticket, canonical: request.canonical, serializedBytes: request.serializedBytes }),
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch (error) {

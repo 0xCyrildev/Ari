@@ -339,6 +339,11 @@ describe('a minted ticket cannot be rewritten', () => {
     },
     { name: 'shortens its window', sql: `SET expires_at_ms = ${BigInt(1_761_400_030_000) - 1n}` },
     { name: 'swaps the bytes it seals', sql: `SET digest = '${OTHER_DIGEST}'` },
+    // `019` named this column in the trigger for the same reason `017` named its four:
+    // a column the trigger does not compare is a column that can be edited, and this is
+    // the one whose silent edit would make the signer verify a presentation against bytes
+    // the authorization never covered.
+    { name: 'replaces the payload it binds', sql: `SET artifact_bytes = '\\x00'::bytea` },
     { name: 'moves it to another wallet', sql: `SET wallet_id = '${newId('wal')}'` },
     { name: 'moves it to another decision', sql: `SET decision_id = '${newId('dec')}'` },
     { name: 'moves it to another tenant', sql: `SET org_id = '${newId('org')}'` },

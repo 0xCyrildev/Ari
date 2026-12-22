@@ -62,6 +62,21 @@ export async function connect(
  * it will tolerate — which is the point of making it required. These are test values, and the contract is
  * the same USDC address every suite already builds candidates against.
  */
+/**
+ * The bytes behind `TEST_ARTIFACT`'s digests.
+ *
+ * Arbitrary rather than a real payload: `@ari/ledger` stores what it is given and never parses it,
+ * so what these tests need is a pair of values that are *consistent with each other* — a ticket row
+ * whose `artifact_bytes` are the bytes its `bytes_sha256` names. A fixture that hashed one thing
+ * and stored another would be measuring nothing here, and would be caught by the signer instead,
+ * which is a different suite.
+ */
+export const TEST_ARTIFACT_BYTES = new Uint8Array([
+  0x02, 0xf8, 0x6c, 0x80, 0x01, 0x84, 0x09, 0x4e, 0x72, 0x40, 0x82, 0x52, 0x08, 0x94, 0xa0, 0xb8,
+  0x69, 0x91, 0xc6, 0x21, 0x8b, 0x36, 0xc1, 0xd1, 0x9d, 0x4a, 0x2e, 0x9e, 0xb0, 0xce, 0x36, 0x6e,
+  0xb4, 0x86, 0x6e, 0x80,
+]);
+
 export const TEST_ARTIFACT = {
   chain: 'evm' as const,
   signingDigest: 'evm/keccak256-signing-v1:' + 'a1'.repeat(32),
@@ -69,6 +84,7 @@ export const TEST_ARTIFACT = {
   txDigest: null,
   bytesSha256: 'b2'.repeat(32),
   byteLength: 114n,
+  bytes: TEST_ARTIFACT_BYTES,
 };
 
 export const TEST_USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';

@@ -49,6 +49,16 @@ export interface ChainArtifact {
   readonly txDigest: string | null;
   readonly bytesSha256: string;
   readonly byteLength: bigint;
+  /**
+   * The serialized transaction these digests were taken over.
+   *
+   * Required on the way in, like the columns above: the signing plane verifies a presentation
+   * *against the authorized bytes*, and a digest with no bytes behind it is a comparison nothing
+   * can perform. Stored with the ticket so a retry presents the payload that was authorised rather
+   * than one a later encoder rebuilt — the same reason the artifact columns are read back instead
+   * of re-derived (`storedArtifact` in `apps/api`).
+   */
+  readonly bytes: Uint8Array;
 }
 
 export interface TicketRow {
@@ -79,14 +89,19 @@ export async function mintTicket(tx: LedgerTx, input: Omit<TicketRow, 'id'>): Pr
   const minted = await tx.client.query(
     `INSERT INTO ari.signing_tickets
          (id, org_id, decision_id, digest, wallet_id, expires_at_ms,
-          chain, signing_digest, tx_digest, bytes_sha256, byte_length)
-     SELECT $1, d.org_id, d.id, $3, $4, $5, $6, $7, $8, $9, $10
+          chain, signing_digest, tx_digest, bytes_sha256, byte_length, artifact_bytes)
+     SELECT $1, d.org_id, d.id, $3, $4, $5, $6, $7, $8, $9, $10, $11
        FROM ari.authorization_decisions d
       WHERE d.id = $2`,
     [
       id, input.decisionId, input.digest, input.walletId, input.expiresAtMs.toString(),
       input.artifact.chain, input.artifact.signingDigest, input.artifact.txDigest,
       input.artifact.bytesSha256, input.artifact.byteLength.toString(),
+      // Explicitly a Buffer: node-postgres maps a bare Uint8Array inconsistently across
+      // versions, and a value that silently becomes a text representation would write a row
+      // whose bytes are not the bytes the digest names — which is the defect this column
+      // exists to prevent, arriving through the back door.
+      Buffer.from(input.artifact.bytes),
     ],
   );
   if ((minted.rowCount ?? 0) === 0) {

@@ -21,8 +21,11 @@ export {
 export {
   InMemoryTicketStore,
   redeemAndSign,
+  type ArtifactBinding,
+  type ArtifactCheck,
   type SignerDeps,
   type SignerOutcome,
   type SigningAttempt,
   type TicketStore,
+  type VerifyArtifact,
 } from './signer.js';

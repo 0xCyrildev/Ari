@@ -24,6 +24,9 @@ importers:
       '@ari/audit':
         specifier: workspace:*
         version: link:packages/audit
+      '@ari/chain-evm':
+        specifier: workspace:*
+        version: link:packages/chain-evm
       '@ari/cli':
         specifier: workspace:*
         version: link:apps/cli
@@ -173,6 +176,9 @@ importers:
 
   apps/signer:
     dependencies:
+      '@ari/chain-evm':
+        specifier: workspace:*
+        version: link:../../packages/chain-evm
       '@ari/ledger':
         specifier: workspace:*
         version: link:../../packages/ledger

@@ -104,6 +104,9 @@ async function handleOutcome(call: {
       const delivered = await deps.signer.deliver({
         ticket: outcome.ticket,
         canonical: outcome.canonical,
+        // The payload the ticket binds, so the signer can check what it is about to sign
+        // against what was authorized instead of against a description of it.
+        serializedBytes: outcome.serializedBytes,
         requestId: httpRequestId,
       });
       // The books move after the answer is carried, in a transaction of its own: a hold

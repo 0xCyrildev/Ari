@@ -125,6 +125,11 @@ export function chainArtifactFor(
       txDigest: result.txDigest,
       bytesSha256: result.bytesSha256,
       byteLength: result.byteLength,
+      // The payload itself, not a description of it. The digest fields above say *which* bytes
+      // the ticket authorises; the signer needs the bytes to check a presentation against them,
+      // and a retry that had to rebuild them would be trusting a later encoder to agree with
+      // the one that wrote the ticket. These are the exact bytes `bytesSha256` was taken over.
+      bytes: result.bytes,
     },
   };
 }

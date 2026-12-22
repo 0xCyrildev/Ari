@@ -10,6 +10,7 @@
 
 import { authorize, recordDeliveryOutcome, type PipelineDeps } from '@ari/api';
 import { ApprovalKey, recordDecision, sealApproval } from '@ari/approvals';
+import { verifyEvmArtifact } from '@ari/chain-evm';
 import {
   asTenant,
   createAgent,
@@ -221,7 +222,17 @@ function signer(): { deps: SignerDeps; provider: MockSigningProvider; store: InM
   return {
     provider,
     store,
-    deps: { key: TICKET_KEY, provider, store, nowMs: () => NOW, wallets: new Set<string>() },
+    deps: {
+      key: TICKET_KEY,
+      provider,
+      store,
+      nowMs: () => NOW,
+      wallets: new Set<string>(),
+      // The real EVM verifier, not a stub: what these tests present is a payload `authorize`
+      // actually constructed, so this is the whole loop Invariant 3 describes — built bytes,
+      // sealed digest, presented bytes, recomputed digest — with no fixture agreeing with itself.
+      verifyArtifact: verifyEvmArtifact,
+    },
   };
 }
 
@@ -282,11 +293,56 @@ describe('the happy path, through approval', () => {
     const stored = await canonicalRow(issued.requestId);
     const outcome = await redeemAndSign(
       { ...signerKit.deps, wallets: new Set([w.walletId]) },
-      { ticket: issued.ticket, canonical: stored },
+      { ticket: issued.ticket, canonical: stored, serializedBytes: issued.serializedBytes },
     );
     if (outcome.status !== 'SIGNED') throw new Error(`expected SIGNED, got ${outcome.status}`);
     expect(signerKit.provider.invocations).toBe(1);
     expect(outcome.digest).toBe(issued.digest);
+  });
+
+  it('refuses a payload that is not the one the ticket bound, and spends nothing on it', async () => {
+    // Invariant 3's negative half, on the real path: `authorize` constructs bytes, seals their
+    // digests into a ticket, and hands the bytes over for delivery. Present one bit different and
+    // the signer must refuse *before* the single-use claim — so the refusal costs nothing and the
+    // ticket it pointed at is still spendable by whoever holds the real payload. The control at
+    // the end is what makes the refusal meaningful: same ticket, same store, verdict flipped only
+    // by the bytes being right.
+    const w = await world();
+    const outcome = await authorize(deps, w.orgId, {
+      ...request(w, { address: RECIPIENT, amount: usd(500n), idempotencyKey: 'bytes-500' }),
+    });
+    expect(outcome.status).toBe('TICKET_ISSUED');
+    if (outcome.status !== 'TICKET_ISSUED') return;
+
+    const signerKit = signer();
+    const presented = Buffer.from(outcome.serializedBytes, 'base64');
+    // The last byte, not a new payload: the digest of a transaction whose final byte moved is a
+    // different digest, and nothing else about the presentation changed — which is the shape of
+    // the substitution this check exists to catch.
+    presented[presented.length - 1]! ^= 0x01;
+    const tampered = await redeemAndSign(
+      { ...signerKit.deps, wallets: new Set([w.walletId]) },
+      {
+        ticket: outcome.ticket,
+        canonical: await canonicalRow(outcome.requestId),
+        serializedBytes: presented.toString('base64'),
+      },
+    );
+    expect(tampered.status).toBe('REJECTED');
+    if (tampered.status === 'REJECTED') expect(tampered.code).toBe('CHAIN_BYTES_DIGEST_MISMATCH');
+    expect(signerKit.provider.invocations).toBe(0);
+    expect(signerKit.store.size).toBe(0);
+
+    const honest = await redeemAndSign(
+      { ...signerKit.deps, wallets: new Set([w.walletId]) },
+      {
+        ticket: outcome.ticket,
+        canonical: await canonicalRow(outcome.requestId),
+        serializedBytes: outcome.serializedBytes,
+      },
+    );
+    expect(honest.status).toBe('SIGNED');
+    expect(signerKit.provider.invocations).toBe(1);
   });
 
   it('issues a ticket for a permitted amount with no approval at all', async () => {
@@ -299,7 +355,7 @@ describe('the happy path, through approval', () => {
     if (outcome.status !== 'TICKET_ISSUED') return;
     const signed = await redeemAndSign(
       { ...signerKit.deps, wallets: new Set([w.walletId]) },
-      { ticket: outcome.ticket, canonical: await canonicalRow(outcome.requestId) },
+      { ticket: outcome.ticket, canonical: await canonicalRow(outcome.requestId), serializedBytes: outcome.serializedBytes },
     );
     expect(signed.status).toBe('SIGNED');
     expect(signerKit.provider.invocations).toBe(1);
@@ -445,7 +501,7 @@ describe('what the guarantee is not', () => {
     if (outcome.status !== 'TICKET_ISSUED') throw new Error('expected a ticket for the gated path');
     const result = await redeemAndSign(
       { ...signerKit.deps, wallets: new Set([w.walletId]) },
-      { ticket: outcome.ticket, canonical: await canonicalRow(outcome.requestId) },
+      { ticket: outcome.ticket, canonical: await canonicalRow(outcome.requestId), serializedBytes: outcome.serializedBytes },
     );
     // §2's table, enforced by a process that has no share: the ticket is real, the
     // authority plane simply cannot finish the ceremony with it.

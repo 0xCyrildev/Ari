@@ -7,6 +7,7 @@
     "start": "node --import tsx --env-file-if-exists=../../.env src/main.ts"
   },
   "dependencies": {
+    "@ari/chain-evm": "workspace:*",
     "@ari/ledger": "workspace:*",
     "@ari/schemas": "workspace:*",
     "@ari/signing": "workspace:*",

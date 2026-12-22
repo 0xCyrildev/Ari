@@ -28,7 +28,7 @@ import {
   type SignerDeps,
   type SignerOutcome,
 } from '../src/index.js';
-import { NOVEL, RECIPIENT, USDC, agentId, policyVersionId, walletId } from './fixtures.js';
+import { NOVEL, RECIPIENT, USDC, agentId, policyVersionId, walletId, ARTIFACT_B64, ARTIFACT_LENGTH, ARTIFACT_SHA256, acceptArtifact } from './fixtures.js';
 
 const key = new TicketKey('n'.repeat(48));
 const UNIT = 'usdc-6dp';
@@ -119,7 +119,7 @@ function evaluationState(): EvaluationState {
 function signer() {
   const provider = new MockSigningProvider();
   const store = new InMemoryTicketStore();
-  const deps: SignerDeps = { key, provider, store, nowMs: () => NOW, wallets: new Set([walletId]) };
+  const deps: SignerDeps = { key, provider, store, nowMs: () => NOW, wallets: new Set([walletId]), verifyArtifact: acceptArtifact };
   return { provider, store, deps };
 }
 
@@ -150,8 +150,8 @@ async function mintAndRedeem(
       chain: 'evm',
       signingDigest: sealedDigest(0xc3),
       txDigest: null,
-      bytesSha256: 'd4'.repeat(32),
-      byteLength: 52n,
+      bytesSha256: ARTIFACT_SHA256,
+      byteLength: ARTIFACT_LENGTH,
       amountRaw: decided.candidate.kind === 'transfer' ? decided.candidate.amount.raw : 0n,
       issuedAtMs: NOW,
       authorityMode: 'delegated',
@@ -160,7 +160,7 @@ async function mintAndRedeem(
     key,
   );
   if (!sealed.ok) throw new Error(`a legitimate ticket failed to seal: ${sealed.reason}`);
-  return redeemAndSign(deps, { ticket: sealed.ticket, canonical });
+  return redeemAndSign(deps, { ticket: sealed.ticket, canonical, serializedBytes: ARTIFACT_B64 });
 }
 
 describe('the MVP negative path', () => {
@@ -228,12 +228,12 @@ describe('the MVP negative path', () => {
     // that is not a seal this key made is refused before the provider is asked,
     // and the two cases are distinguishable — a shapeless string is not the same
     // incident as a ticket from a key we do not trust.
-    const shapeless = await redeemAndSign(deps, { ticket: 'not-a-ticket', canonical });
+    const shapeless = await redeemAndSign(deps, { ticket: 'not-a-ticket', canonical, serializedBytes: ARTIFACT_B64 });
     if (shapeless.status !== 'REJECTED') throw new Error('a shapeless string was accepted');
     expect(shapeless.code).toBe('TICKET_INVALID');
 
     const fromAnotherKey = `${'a'.repeat(60)}.${'b'.repeat(43)}`;
-    const mismatched = await redeemAndSign(deps, { ticket: fromAnotherKey, canonical });
+    const mismatched = await redeemAndSign(deps, { ticket: fromAnotherKey, canonical, serializedBytes: ARTIFACT_B64 });
     if (mismatched.status !== 'REJECTED') throw new Error('an unsealed ticket was accepted');
     expect(mismatched.code).toBe('SIGNER_KEY_MISMATCH');
 

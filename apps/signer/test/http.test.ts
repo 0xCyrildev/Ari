@@ -102,7 +102,7 @@ afterAll(async () => {
   }
 });
 
-const jsonBody = JSON.stringify({ ticket, canonical: 'o{}' });
+const jsonBody = JSON.stringify({ ticket, canonical: 'o{}', serializedBytes: 'Ag==' });
 
 function ask(stub: Stub, path: string, init?: Parameters<typeof fetch>[1]) {
   return fetch(`${stub.base}${path}`, init);
@@ -286,7 +286,7 @@ describe('what the signer writes about an attempt', () => {
     const response = await fetch(`${heard.base}/v1/sign`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-request-id': 'abc123' },
-      body: JSON.stringify({ ticket, canonical: 'o{}' }),
+      body: JSON.stringify({ ticket, canonical: 'o{}', serializedBytes: 'Ag==' }),
     });
     expect(response.status).toBe(403);
     expect(heard.calls()).toBe(before + 1);

@@ -122,6 +122,14 @@ export type AuthorizeOutcome =
       readonly digest: string;
       /** Not a secret and not a capability: the bytes the digest commits to. */
       readonly canonical: string;
+      /**
+       * The serialized transaction, base64, that the ticket's chain artifact was taken over.
+       * Handed to the signer with the ticket because that process verifies a presentation
+       * against the authorized bytes and cannot obtain them any other way — a digest of a
+       * payload nobody can produce is a comparison nothing can perform. Not returned to the
+       * agent: the response builder never reads this field.
+       */
+      readonly serializedBytes: string;
     }
   | { readonly status: 'DECIDED'; readonly requestId: string; readonly decision: Decision }
   | {
@@ -812,6 +820,7 @@ async function issue(
     ticketId: ticket.id,
     digest: args.digest,
     canonical: args.canonical,
+    serializedBytes: Buffer.from(args.artifact.bytes).toString('base64'),
   };
 }
 
@@ -827,7 +836,8 @@ async function issue(
  *
  * Read from the row and never re-derived from the retry's candidate: a retry that rebuilt the artifact
  * from whatever payload arrived would let a caller change the bytes an already-issued authorisation
- * points at by editing its second request.
+ * points at by editing its second request. The bytes themselves are read for the same reason — a
+ * retry presents *these*, not a payload a later encoder rebuilt under the same ticket id.
  */
 function storedArtifact(row: {
   chain: string | null;
@@ -835,8 +845,15 @@ function storedArtifact(row: {
   tx_digest: string | null;
   bytes_sha256: string | null;
   byte_length: string | null;
+  artifact_bytes: Buffer | null;
 }): ChainArtifact | null {
-  if (row.chain === null || row.signing_digest === null || row.bytes_sha256 === null || row.byte_length === null) {
+  if (
+    row.chain === null ||
+    row.signing_digest === null ||
+    row.bytes_sha256 === null ||
+    row.byte_length === null ||
+    row.artifact_bytes === null
+  ) {
     return null;
   }
   if (row.chain !== 'evm' && row.chain !== 'sui' && row.chain !== 'solana') return null;
@@ -846,6 +863,7 @@ function storedArtifact(row: {
     txDigest: row.tx_digest,
     bytesSha256: row.bytes_sha256,
     byteLength: BigInt(row.byte_length),
+    bytes: new Uint8Array(row.artifact_bytes),
   };
 }
 
@@ -869,9 +887,10 @@ async function replay(
     tx_digest: string | null;
     bytes_sha256: string | null;
     byte_length: string | null;
+    artifact_bytes: Buffer | null;
   }>(
     `SELECT r.lifecycle_state, r.digest, t.id AS ticket_id, t.expires_at_ms AS ticket_expires_at_ms,
-            t.chain, t.signing_digest, t.tx_digest, t.bytes_sha256, t.byte_length,
+            t.chain, t.signing_digest, t.tx_digest, t.bytes_sha256, t.byte_length, t.artifact_bytes,
             r.agent_id,
             d.policy_version_id, a.id AS approval_id, a.expires_at AS approval_expires_at
        FROM ari.transaction_requests r
@@ -922,10 +941,13 @@ async function replay(
     }
     const replayArtifact = storedArtifact(stored);
     if (replayArtifact === null) {
-      // Refuse rather than seal a ticket that names no bytes. Before this column existed that was the
+      // Refuse rather than seal a ticket that names no bytes. Before these columns existed that was the
       // only shape available; now it is a hole, and re-sealing an old row would mint a capability whose
       // chain artifact is 'unrecorded' — which is the claim Invariant 3 exists to make impossible.
-      return { status: 'REFUSED', requestId, reason: 'the stored ticket names no chain artifact; it predates byte binding and cannot be re-sealed' };
+      // `storedArtifact` also returns null for a row that names its digests but carries no payload
+      // (`019`), and the same answer is right for it: a ticket the signer cannot check against bytes
+      // must not be re-sealed, whatever is missing.
+      return { status: 'REFUSED', requestId, reason: 'the stored ticket names no chain artifact (or no bytes); it predates byte binding and cannot be re-sealed' };
     }
     const sealed = sealTicket(
       claimsFor({
@@ -965,6 +987,10 @@ async function replay(
         ticketId: stored.ticket_id,
         digest: stored.digest,
         canonical: amount.rows[0]?.canonical ?? '',
+        // The payload that was authorized, read from the row — never rebuilt. A rebuilt one
+        // could disagree with `bytes_sha256` after a deploy and turn an idempotent retry into
+        // a mismatch the agent never caused.
+        serializedBytes: Buffer.from(replayArtifact.bytes).toString('base64'),
       };
     }
   }

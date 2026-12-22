@@ -15,13 +15,16 @@ import {
 import { claimsFor } from '../src/index.js';
 import {
   AFTER_TTL,
+  ARTIFACT_B64,
   GOOD_KEY,
   ISSUED_AT,
   OTHER_KEY,
   WITHIN_TTL,
+  acceptArtifact,
   candidate,
   claimsForTest,
   policyVersionId,
+  refuseArtifact,
   request,
   walletId,
 } from './fixtures.js';
@@ -53,7 +56,10 @@ function signer(over: Partial<SignerDeps> = {}) {
   return {
     provider,
     store,
-    deps: { key, store, provider, nowMs: () => WITHIN_TTL, wallets: new Set([walletId]), ...over } satisfies SignerDeps,
+    // `verifyArtifact` is required with no default, so every construction here states which
+    // verifier this boundary runs. The fixture answers yes; a test that needs a refusal
+    // overrides it, which is how the ordering below is asserted without a chain decoder.
+    deps: { key, store, provider, nowMs: () => WITHIN_TTL, wallets: new Set([walletId]), verifyArtifact: acceptArtifact, ...over } satisfies SignerDeps,
   };
 }
 
@@ -128,7 +134,7 @@ describe('the signer', () => {
   it('signs a valid ticket and says the signature is not chain truth', async () => {
     const { deps, provider } = signer();
     const { canonical, digest } = candidate();
-    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical });
+    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'SIGNED') throw new Error(`expected SIGNED, got ${outcome.status}`);
     expect(outcome.digest).toBe(digest);
     if (outcome.result.state !== 'COMPLETE') throw new Error('mock provider did not complete');
@@ -145,6 +151,7 @@ describe('the signer', () => {
     const outcome = await redeemAndSign(deps, {
       ticket: sealed({ digest: approved.digest }),
       canonical: swapped.canonical,
+      serializedBytes: ARTIFACT_B64,
     });
     if (outcome.status !== 'REJECTED') throw new Error(`expected REJECTED, got ${outcome.status}`);
     expect(outcome.code).toBe('TICKET_DIGEST_MISMATCH');
@@ -154,9 +161,64 @@ describe('the signer', () => {
     expect(store.size).toBe(0);
   });
 
+  it('spends nothing when the chain verifier refuses the bytes', async () => {
+    // Invariant 3's ordering, asserted without a chain decoder: the verifier runs
+    // *before* the single-use claim, so a substitution or a corrupted transport
+    // cannot consume an authorization that pointed at different bytes. A retry
+    // carrying the right payload still resolves afterwards — which is what the
+    // control below is, since the same ticket signs once the verdict changes.
+    const ticket = sealed();
+    const refusing = signer({ verifyArtifact: refuseArtifact });
+    const refused = await redeemAndSign(refusing.deps, { ticket, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
+    if (refused.status !== 'REJECTED') throw new Error(`expected REJECTED, got ${refused.status}`);
+    expect(refused.code).toBe('CHAIN_BYTES_DIGEST_MISMATCH');
+    expect(refused.detail).toContain('fixture refusal');
+    expect(refusing.provider.invocations).toBe(0);
+    expect(refusing.store.size).toBe(0);
+
+    const accepting = signer();
+    expect((await redeemAndSign(accepting.deps, { ticket, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 })).status)
+      .toBe('SIGNED');
+    expect(accepting.store.size).toBe(1);
+  });
+
+  it('refuses to guess when no serialized transaction was presented', async () => {
+    // An absent payload is not a mismatch — there is nothing to compare against, and
+    // answering "mismatch" would tell an operator a substitution happened when the
+    // request simply carried no transaction. The verifier is not consulted either:
+    // there are no bytes to hand it.
+    let consulted = 0;
+    const { deps, provider, store } = signer({
+      verifyArtifact: (binding, bytes) => {
+        consulted += 1;
+        return acceptArtifact(binding, bytes);
+      },
+    });
+    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical, serializedBytes: '' });
+    if (outcome.status !== 'REJECTED') throw new Error(`expected REJECTED, got ${outcome.status}`);
+    expect(outcome.code).toBe('CHAIN_BINDING_MISSING');
+    expect(consulted).toBe(0);
+    expect(provider.invocations).toBe(0);
+    expect(store.size).toBe(0);
+  });
+
+  it('refuses a payload whose base64 does not re-encode to itself', async () => {
+    // Node's base64 decoder discards characters it does not understand rather than
+    // failing, so a mangled string can decode into bytes the sender never sent. The
+    // only way to know the decoded bytes are the bytes that were sent is to re-encode
+    // and compare — without it this would be reported as a digest mismatch against a
+    // payload nobody actually transmitted.
+    const { deps, provider } = signer();
+    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical, serializedBytes: 'not base64!!' });
+    if (outcome.status !== 'REJECTED') throw new Error(`expected REJECTED, got ${outcome.status}`);
+    expect(outcome.code).toBe('CHAIN_BYTES_DIGEST_MISMATCH');
+    expect(outcome.detail).toContain('not canonical base64');
+    expect(provider.invocations).toBe(0);
+  });
+
   it('refuses an expired ticket without reaching the provider', async () => {
     const { deps, provider } = signer({ nowMs: () => AFTER_TTL });
-    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical });
+    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'REJECTED') throw new Error('expected REJECTED');
     expect(outcome.code).toBe('TICKET_EXPIRED');
     expect(provider.invocations).toBe(0);
@@ -174,7 +236,7 @@ describe('the signer', () => {
     }
     const longLived = longLivedTicket.ticket;
     const { deps, provider } = signer();
-    const outcome = await redeemAndSign(deps, { ticket: longLived, canonical: candidate().canonical });
+    const outcome = await redeemAndSign(deps, { ticket: longLived, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'REJECTED') throw new Error('expected REJECTED');
     expect(outcome.code).toBe('TICKET_INVALID');
     expect(provider.invocations).toBe(0);
@@ -184,8 +246,8 @@ describe('the signer', () => {
     const { deps, provider } = signer();
     const ticket = sealed();
     const canonical = candidate().canonical;
-    expect((await redeemAndSign(deps, { ticket, canonical })).status).toBe('SIGNED');
-    const second = await redeemAndSign(deps, { ticket, canonical });
+    expect((await redeemAndSign(deps, { ticket, canonical, serializedBytes: ARTIFACT_B64 })).status).toBe('SIGNED');
+    const second = await redeemAndSign(deps, { ticket, canonical, serializedBytes: ARTIFACT_B64 });
     if (second.status !== 'REJECTED') throw new Error('expected the replay to be refused');
     expect(second.code).toBe('TICKET_ALREADY_USED');
     expect(provider.invocations).toBe(1);
@@ -193,7 +255,7 @@ describe('the signer', () => {
 
   it('refuses a ticket for a wallet it holds nothing for', async () => {
     const { deps, provider } = signer({ wallets: new Set() });
-    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical });
+    const outcome = await redeemAndSign(deps, { ticket: sealed(), canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'REJECTED') throw new Error('expected REJECTED');
     expect(outcome.code).toBe('TICKET_INVALID');
     expect(outcome.detail).toContain('not held by this signer');
@@ -205,10 +267,10 @@ describe('the signer', () => {
     const canonical = candidate().canonical;
 
     const ours = signer();
-    expect((await redeemAndSign(ours.deps, { ticket, canonical })).status).toBe('SIGNED');
+    expect((await redeemAndSign(ours.deps, { ticket, canonical, serializedBytes: ARTIFACT_B64 })).status).toBe('SIGNED');
 
     const theirs = signer({ key: otherKey });
-    const outcome = await redeemAndSign(theirs.deps, { ticket, canonical });
+    const outcome = await redeemAndSign(theirs.deps, { ticket, canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'REJECTED') throw new Error('expected REJECTED');
     // Distinct codes, because "wrong issuer" and "not a ticket" are different
     // incidents with different answers.
@@ -219,7 +281,7 @@ describe('the signer', () => {
   it('cannot complete a user_gated signature, and does not spend the ticket trying', async () => {
     const { deps, provider, store } = signer();
     const ticket = sealed({ authorityMode: 'user_gated' });
-    const outcome = await redeemAndSign(deps, { ticket, canonical: candidate().canonical });
+    const outcome = await redeemAndSign(deps, { ticket, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
     if (outcome.status !== 'AWAITING_USER_SHARE') throw new Error(`expected AWAITING_USER_SHARE, got ${outcome.status}`);
     expect(provider.invocations).toBe(0);
     expect(store.size).toBe(0);
@@ -283,8 +345,9 @@ describe('the clock the signer checks against is its own, and is read again each
       provider: new MockSigningProvider(),
       nowMs: () => clock,
       wallets: new Set([walletId]),
+      verifyArtifact: acceptArtifact,
     };
-    const first = await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: c.canonical });
+    const first = await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: c.canonical, serializedBytes: ARTIFACT_B64 });
     expect(first.status).toBe('SIGNED');
 
     // A second ticket, minted the same way, presented after the window closed. The
@@ -293,7 +356,7 @@ describe('the clock the signer checks against is its own, and is read again each
     const later = sealTicket(claimsFor(request({ digest: c.digest, issuedAtMs: ISSUED_AT, ticketId: newId('tkt') })), key);
     if (!later.ok) throw new Error(later.reason);
     clock = ISSUED_AT + TICKET_TTL_MS + 1n;
-    const second = await redeemAndSign(deps, { ticket: later.ticket, canonical: c.canonical });
+    const second = await redeemAndSign(deps, { ticket: later.ticket, canonical: c.canonical, serializedBytes: ARTIFACT_B64 });
     expect(second.status).toBe('REJECTED');
     if (second.status !== 'REJECTED') return;
     expect(second.code).toBe('TICKET_EXPIRED');
@@ -309,7 +372,7 @@ describe('the clock the signer checks against is its own, and is read again each
     const sealedTicket = sealTicket(claims, key);
     if (!sealedTicket.ok) throw new Error(sealedTicket.reason);
     const { deps, provider } = signer();
-    const outcome = await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: candidate().canonical });
+    const outcome = await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 });
     expect(outcome.status).toBe('REJECTED');
     if (outcome.status !== 'REJECTED') return;
     expect(outcome.detail).toMatch(/ahead of this signer/);
@@ -324,7 +387,7 @@ describe('the clock the signer checks against is its own, and is read again each
     const sealedTicket = sealTicket(claims, key);
     if (!sealedTicket.ok) throw new Error(sealedTicket.reason);
     const { deps } = signer();
-    expect((await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: candidate().canonical })).status)
+    expect((await redeemAndSign(deps, { ticket: sealedTicket.ticket, canonical: candidate().canonical, serializedBytes: ARTIFACT_B64 })).status)
       .toBe('SIGNED');
   });
 });

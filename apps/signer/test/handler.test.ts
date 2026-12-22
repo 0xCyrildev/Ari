@@ -128,8 +128,19 @@ describe('the request surface', () => {
       sign: async () => outcome,
     });
 
-  it('refuses a body that is not two strings', async () => {
-    for (const junk of [null, 'ticket', { ticket: 'x' }, { ticket: 1, canonical: 2 }]) {
+  it('refuses a body that is not three strings', async () => {
+    // The third field is checked with the same seriousness as the first two: a body
+    // that names a ticket and a canonical description but no transaction is a request
+    // to sign something unnameable, and it is refused on shape rather than reaching
+    // the verifier with nothing to compare.
+    for (const junk of [
+      null,
+      'ticket',
+      { ticket: 'x' },
+      { ticket: 1, canonical: 2 },
+      { ticket: 'a'.repeat(60), canonical: 'o{}' },
+      { ticket: 'a'.repeat(60), canonical: 'o{}', serializedBytes: 7 },
+    ]) {
       const response = await signer({ status: 'REJECTED', code: 'TICKET_INVALID', detail: 'unreachable' })(junk);
       expect(response.status).toBe(400);
     }
@@ -137,8 +148,20 @@ describe('the request surface', () => {
 
   it('refuses an empty or oversized canonical blob before verifying anything', async () => {
     const handler = signer({ status: 'REJECTED', code: 'TICKET_INVALID', detail: 'unreachable' });
-    expect((await handler({ ticket: 'a'.repeat(60), canonical: '' })).status).toBe(400);
-    expect((await handler({ ticket: 'a'.repeat(60), canonical: 'x'.repeat(70 * 1024) })).status).toBe(400);
+    expect((await handler({ ticket: 'a'.repeat(60), canonical: '', serializedBytes: 'Ag==' })).status).toBe(400);
+    expect((await handler({ ticket: 'a'.repeat(60), canonical: 'x'.repeat(70 * 1024), serializedBytes: 'Ag==' })).status).toBe(400);
+  });
+
+  it('refuses an empty, non-base64 or oversized payload before verifying anything', async () => {
+    // Shape and size at this surface, content downstream: the payload is attacker-influenced
+    // in length through the transaction's own fields, and this process should not be the one
+    // place a 100 KiB blob becomes an allocation event. What the bytes *mean* is the verifier's
+    // answer, taken after the seal is opened.
+    const handler = signer({ status: 'REJECTED', code: 'TICKET_INVALID', detail: 'unreachable' });
+    const base = { ticket: 'a'.repeat(60), canonical: 'o{}' };
+    expect((await handler({ ...base, serializedBytes: '' })).status).toBe(400);
+    expect((await handler({ ...base, serializedBytes: 'not base64!!' })).status).toBe(400);
+    expect((await handler({ ...base, serializedBytes: 'A'.repeat(160 * 1024) })).status).toBe(400);
   });
 
   it('does not call the verifier for a request it rejected on shape', async () => {
@@ -149,13 +172,13 @@ describe('the request surface', () => {
         return { status: 'REJECTED', code: 'TICKET_INVALID', detail: 'x' };
       },
     });
-    await handler({ ticket: 42, canonical: 'ok' });
+    await handler({ ticket: 42, canonical: 'ok', serializedBytes: 'Ag==' });
     expect(called).toBe(0);
   });
 
   it('answers a rejection with its reason code and no signature', async () => {
     const handler = signer({ status: 'REJECTED', code: 'TICKET_DIGEST_MISMATCH', detail: 'bytes differ' });
-    const response = await handler({ ticket: 'a'.repeat(60), canonical: 'o{}' });
+    const response = await handler({ ticket: 'a'.repeat(60), canonical: 'o{}', serializedBytes: 'Ag==' });
     expect(response.status).toBe(403);
     expect(response.body).toEqual({ state: 'REJECTED', code: 'TICKET_DIGEST_MISMATCH', detail: 'bytes differ' });
   });

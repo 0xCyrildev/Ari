@@ -11,6 +11,7 @@
 
 import { claimTicket, inspectDatabaseUrl, probeDatabase, withTransaction } from '@ari/ledger';
 import { isLoopbackHost } from '@ari/schemas';
+import { verifyEvmArtifact } from '@ari/chain-evm';
 import {
   KeyRing,
   MockSigningProvider,
@@ -164,6 +165,11 @@ export async function startSigner(config: SignerConfig): Promise<RunningSigner> 
     // attempt rather than per process — the type will not accept the other form.
     nowMs: () => BigInt(Date.now()),
     wallets: config.wallets,
+    // The chain-specific half of Invariant 3. This process reads EVM payloads and refuses anything
+    // else — a ticket binding a chain no loaded verifier can parse is a refusal, not a signature
+    // granted on the strength of a decoder guessing. Required by `SignerDeps`, so a build of the
+    // signer without it does not compile; that is the point.
+    verifyArtifact: verifyEvmArtifact,
   };
 
   const handle = createSignHandler({ sign: (request) => redeemAndSign(deps, request) });
