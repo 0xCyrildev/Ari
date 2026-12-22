@@ -36,6 +36,7 @@
     "@ari/api": "workspace:*",
     "@ari/approvals": "workspace:*",
     "@ari/audit": "workspace:*",
+    "@ari/chain-core": "workspace:*",
     "@ari/chain-evm": "workspace:*",
     "@ari/cli": "workspace:*",
     "@ari/client": "workspace:*",

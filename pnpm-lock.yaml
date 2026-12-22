@@ -24,6 +24,9 @@ importers:
       '@ari/audit':
         specifier: workspace:*
         version: link:packages/audit
+      '@ari/chain-core':
+        specifier: workspace:*
+        version: link:packages/chain-core
       '@ari/chain-evm':
         specifier: workspace:*
         version: link:packages/chain-evm
