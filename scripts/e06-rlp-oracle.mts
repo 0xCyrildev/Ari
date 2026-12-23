@@ -103,6 +103,7 @@ function record(
 // ---------------------------------------------------------------------------
 
 const covered = new Set<string>();
+const coveredUnion = new Set<string>(); // every branch seen across the whole writer matrix
 
 function hLenBytes(n: number): number[] {
   let h = n.toString(16);
@@ -786,14 +787,15 @@ async function runWriter(c: Cfg): Promise<void> {
   // recovery row is recorded as a tool limit, not passed over, and the digest comes from Ari's
   // own keccak256 because `cast keccak` would hit the same limit on the same bytes.
   if (bHex.length > 131071) {
+    covered.clear(); // before the field encoding, or the record below sees only list branches
     const core = coreItemsFor({
       chainId: CHAIN_ID, nonce: c.nonce, gas: c.gasLimit, fee: c.fee, tip: c.tip,
       to: c.to, value: c.value, data: hex(c.data), dataBytes: c.data,
     });
-    covered.clear();
     const harnessUnsigned = new Uint8Array([0x02, ...hList(core.typed)]);
     record('writer', `${c.name} (harness)`, `branches covered: ${REQUIRED_BRANCHES.join(',')}`,
       [...covered].sort().join(','), true);
+    for (const b of covered) coveredUnion.add(b);
     const u0 = hex(harnessUnsigned);
     for (const frag of c.expectFragments) {
       record('writer', c.name, `payload contains ${frag.slice(0, 22)}…`,
@@ -822,6 +824,11 @@ async function runWriter(c: Cfg): Promise<void> {
   }
   const json = decoded.tx;
 
+  // Coverage starts fresh BEFORE the field encoding below — clearing after coreItemsFor would
+  // record only the signature and list branches (this mistake hid str:long1/str:long2/qty:high
+  // until the matrix assertion at the end of main() failed the run on them).
+  covered.clear();
+
   // The ABI path (w15) has no `--data` flag: cast's own input field is the calldata.
   const dataBytes = fromHex(json.input.startsWith('0x') ? json.input : `0x${json.input}`);
   const fields = fieldsFromJson(json);
@@ -829,7 +836,6 @@ async function runWriter(c: Cfg): Promise<void> {
   const sig = sigFromJson(json);
 
   // The harness encoder (written from the spec) must reproduce cast's envelope byte-for-byte.
-  covered.clear();
   const harnessUnsigned = c.form === 'legacy'
     ? new Uint8Array(hList(core.legacy6))
     : new Uint8Array([0x02, ...hList(core.typed)]);
@@ -841,6 +847,7 @@ async function runWriter(c: Cfg): Promise<void> {
     hex(harnessSigned) === hex(B));
   record('writer', `${c.name} (harness)`, `branches covered: ${REQUIRED_BRANCHES.join(',')}`,
     [...covered].sort().join(','), true); // presence only — the equalities are the proof
+  for (const b of covered) coveredUnion.add(b);
 
   // Ari's own writer: constructEip1559Payload, compared with the harness bytes.
   // (Ari constructs typed call payloads only — the two skips below are API boundaries,
@@ -1157,6 +1164,13 @@ async function main(): Promise<number> {
   if (!up) throw new Error(`anvil did not come up on ${RPC}`);
 
   for (const c of CONFIGS) await runWriter(c);
+  // The per-config coverage rows are only trustworthy because each config's harness bytes
+  // equal the oracle's; this row is what makes "every required branch was exercised" a claim
+  // the run fails on rather than a claim a reader has to reconstruct from truncated output.
+  const missingBranches = REQUIRED_BRANCHES.filter((b) => !coveredUnion.has(b));
+  record('writer', '(writer matrix)', `all ${REQUIRED_BRANCHES.length} required branches covered`,
+    missingBranches.length === 0 ? [...coveredUnion].sort().join(',') : `MISSING: ${missingBranches.join(',')}`,
+    missingBranches.length === 0);
   for (const m of MUTATIONS) await runReader(m);
   await runNode();
 
