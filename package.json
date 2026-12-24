@@ -41,6 +41,7 @@
     "@ari/cli": "workspace:*",
     "@ari/client": "workspace:*",
     "@ari/identity": "workspace:*",
+    "@ari/intent-engine": "workspace:*",
     "@ari/ledger": "workspace:*",
     "@ari/policies": "workspace:*",
     "@ari/policy-engine": "workspace:*",

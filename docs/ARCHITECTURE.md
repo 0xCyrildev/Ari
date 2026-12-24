@@ -450,10 +450,25 @@ reverse.
 
 ```ts
 interface IntentInterpreter {          // the only AI touchpoint in the request path
-  interpret(input: { utterance: string; context: IntentContext }):
-    Promise<ValidIntent | NeedsClarification | InvalidIntent>   // Zod-validated; never prose
+  readonly mode: 'model' | 'deterministic_only'
+  interpret(request:
+    | { channel: 'model'; utterance: string; attachments?: IntentAttachment[]; context: IntentContext }
+    | { channel: 'structured'; value: unknown; context: IntentContext }):
+    Promise<IntentInterpretation>       // the Zod union from @ari/schemas; never prose
 }
+```
 
+*Updated 2026-12-24 to the implemented signature (`packages/intent-engine`): the sketch above
+returned three ad-hoc arm types; the implementation returns the one discriminated union
+`@ari/schemas` declares, adds `mode` so a call can be recorded against the configuration that
+answered it, and adds the `structured` channel — the same validation and resolution for output
+produced without a model, because a looser contract for the second channel would make
+`deterministic_only` (T22) a downgrade rather than an alternative. `IntentContext` is defined in
+`packages/intent-engine/src/context.ts` (contacts + assets, both caller-resolved; ASSUMPTIONS A5).
+Attachments stay a separate field all the way to the transport: untrusted content is never
+concatenated into the instruction channel (T3).*
+
+```ts
 interface PolicyEvaluator {            // pure
   evaluate(input: { policy: CompiledPolicy; candidate: CandidateTransaction;
                     state: EvaluationState }): Decision
