@@ -31,10 +31,18 @@
  *      (the phrase dates to the baseline commit `eca6f3f`, 2026-09-25). This run checks
  *      mechanically whether that enforcement exists: a `lint` script in any workspace
  *      `package.json`, an eslint/biome/oxlint dependency or config file anywhere, a CI
- *      workflow, and a test that names the rule's own vocabulary (`intent-engine`) —
- *      plus the negative control that the claim is still in today's docs. The expected
+ *      workflow, and a test that *asserts* the rule — names `intent-engine` and both
+ *      kernel roots it governs (`policy-engine`, `transaction-engine`) — plus the
+ *      negative control that the claim is still in today's docs. The expected
  *      finding is that the rule is **enforced by nothing**: it holds because nobody has
  *      violated it, and this script's own closure rows are the check the docs promise.
+ *
+ *      Surface 5's proxy was refined 2026-12-24, after Phase 4: it originally counted any
+ *      test file mentioning `intent-engine`, which no file could do for any other reason.
+ *      The intent boundary's own tests then landed and legitimately mention the package
+ *      they test, so the literal proxy fired without any test asserting the import rule.
+ *      The count now requires the rule's subjects to be named too, and the literal mention
+ *      count is printed beside it — the proxy's change is reported, not hidden.
  *
  * Cases (expectations written down before running):
  *
@@ -340,16 +348,28 @@ const main = async (): Promise<void> => {
   ].filter((name) => existsSync(`${ROOT}/${name}`));
   const workflowsDir = `${ROOT}/.github/workflows`;
   const ciWorkflows = existsSync(workflowsDir) ? readdirSync(workflowsDir) : [];
-  const boundaryTests = ['tests', 'packages', 'apps']
+  const testFiles = ['tests', 'packages', 'apps']
     .flatMap((base) => walkTs(`${ROOT}/${base}`))
-    .filter((file) => /(\.test|spec)\.ts$/.test(file) && readFileSync(file, 'utf8').includes('intent-engine'))
+    .filter((file) => /(\.test|spec)\.ts$/.test(file));
+  // Surface 5 (refined 2026-12-24): a test that merely mentions `intent-engine` may be a
+  // behavioral test that *uses* the package — Phase 4 added those. A test that could
+  // enforce the rule must name both subjects the rule governs alongside the vocabulary.
+  // Both counts are printed: the literal one documents the proxy's own change.
+  const vocabMentions = testFiles
+    .filter((file) => readFileSync(file, 'utf8').includes('intent-engine'))
+    .map((file) => file.slice(ROOT.length + 1));
+  const boundaryTests = testFiles
+    .filter((file) => {
+      const src = readFileSync(file, 'utf8');
+      return src.includes('intent-engine') && src.includes('policy-engine') && src.includes('transaction-engine');
+    })
     .map((file) => file.slice(ROOT.length + 1));
   const surfaces = [lintScriptIn.length > 0, linterDepIn.length > 0, configFiles.length > 0, ciWorkflows.length > 0, boundaryTests.length > 0];
   const existCount = surfaces.filter(Boolean).length;
   record(
     'the docs\' "enforced by lint" — measured against every enforcement surface that could exist',
-    'the claim is in today\'s docs and its origin commit is findable; but 0 of 5 enforcement surfaces exist: no lint script, no linter dependency, no linter config, no CI workflow, no test naming the rule\'s vocabulary (intent-engine)',
-    `claim in docs=${claimInDocs}; origin commits=${origin.join(', ') || '<none>'}; lint script in=${lintScriptIn.length} package.json(s); linter dep in=${linterDepIn.length}; configs=${configFiles.length === 0 ? 'none' : configFiles.join(', ')}; CI workflows=${ciWorkflows.length === 0 ? 'none' : ciWorkflows.join(', ')}; boundary tests=${boundaryTests.length === 0 ? 'none' : boundaryTests.join(', ')} → ${existCount}/5 surfaces exist`,
+    'the claim is in today\'s docs and its origin commit is findable; but 0 of 5 enforcement surfaces exist: no lint script, no linter dependency, no linter config, no CI workflow, no test asserting the rule (intent-engine + both kernel roots)',
+    `claim in docs=${claimInDocs}; origin commits=${origin.join(', ') || '<none>'}; lint script in=${lintScriptIn.length} package.json(s); linter dep in=${linterDepIn.length}; configs=${configFiles.length === 0 ? 'none' : configFiles.join(', ')}; CI workflows=${ciWorkflows.length === 0 ? 'none' : ciWorkflows.join(', ')}; tests mentioning intent-engine=${vocabMentions.length === 0 ? 'none' : vocabMentions.join(', ')}; tests asserting the rule=${boundaryTests.length === 0 ? 'none' : boundaryTests.join(', ')} → ${existCount}/5 surfaces exist`,
     claimInDocs && origin.length >= 1 && existCount === 0,
   );
 
